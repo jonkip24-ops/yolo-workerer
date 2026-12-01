@@ -30,47 +30,61 @@ export default {
         });
       }
 
-      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${env.GEMINI_API_KEY}`;
-
-      const geminiRes = await fetch(geminiUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [{ text: system || "" }],
+      const models = ["gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-3.5-flash"];
+      const payload = JSON.stringify({
+        systemInstruction: {
+          parts: [{ text: system || "" }],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [{ text: prompt }],
           },
-          contents: [
-            {
-              role: "user",
-              parts: [{ text: prompt }],
-            },
-          ],
-          generationConfig: {
-            temperature: 0.45,
-            maxOutputTokens: 512,
-          },
-        }),
+        ],
+        generationConfig: {
+          temperature: 0.45,
+          maxOutputTokens: 512,
+        },
       });
 
-      const data = await geminiRes.json();
-      if (!geminiRes.ok) {
-        return new Response(
-          JSON.stringify({ error: data.error?.message || "Ошибка Gemini API" }),
-          {
-            status: geminiRes.status,
+      let lastError = "Модели временно перегружены, попробуй через минуту";
+      let lastStatus = 503;
+
+      for (const model of models) {
+        const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${env.GEMINI_API_KEY}`;
+
+        const geminiRes = await fetch(geminiUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: payload,
+        });
+
+        const data = await geminiRes.json();
+
+        if (geminiRes.ok) {
+          const replyText =
+            data.candidates?.[0]?.content?.parts
+              ?.map((part) => part.text || "")
+              .join("")
+              .trim() || "Пустой ответ";
+
+          return new Response(JSON.stringify({ response: replyText }), {
+            status: 200,
             headers: { ...corsHeaders, "Content-Type": "application/json" },
-          }
-        );
+          });
+        }
+
+        lastError = data.error?.message || "Ошибка Gemini API";
+        lastStatus = geminiRes.status;
+
+        // Если модель перегружена (503/429) или недоступна (404), пробуем следующую из списка
+        if (![404, 429, 500, 503].includes(geminiRes.status)) {
+          break;
+        }
       }
 
-      const replyText =
-        data.candidates?.[0]?.content?.parts
-          ?.map((part) => part.text || "")
-          .join("")
-          .trim() || "Пустой ответ";
-
-      return new Response(JSON.stringify({ response: replyText }), {
-        status: 200,
+      return new Response(JSON.stringify({ error: lastError }), {
+        status: lastStatus,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     } catch (err) {
